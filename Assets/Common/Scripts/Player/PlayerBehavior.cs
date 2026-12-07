@@ -94,6 +94,9 @@ namespace OctoberStudio
             Character.transform.SetParent(transform);
             Character.transform.ResetLocal();
 
+            // 动作表现增强：阴影 / 起伏 / 前倾 / 尘土
+            HeroMotionFX.Attach(Character.gameObject);
+
             instance = this;
             healthbar.Init(Data.BaseHP);
             healthbar.SetAutoHideWhenMax(true);

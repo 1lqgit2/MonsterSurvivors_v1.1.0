@@ -14,7 +14,7 @@ MonoBehaviour:
   m_EditorClassIdentifier: 
   tag: 0
   wasmResourceUrl: http://
-  OutputDir: E:\unitystudy\project\Unity2022_MonsterSurvivors_v1.1.0\Unity2022_MonsterSurvivors\Unity2022_MonsterSurvivors\tt-minigame
+  OutputDir: D:\Unity\project\MonsterSurvivors_v1.1.0\MonsterSurvivors_v1.1.0
   useByteAudioAPI: 0
   wasmMemorySize: 128
   isWebGL2: 0
@@ -52,15 +52,15 @@ MonoBehaviour:
   NativeWhiteListRegex:
   - com.bytedance.starksdk
   - _Backup~
-  _appId: ttef6499d9711a42b702
+  _appId: ttf5cf83726bbc7bf507
   version: 
   autoVersion: 0
-  _webglPackagePath: E:\unitystudy\project\Unity2022_MonsterSurvivors_v1.1.0\Unity2022_MonsterSurvivors\Unity2022_MonsterSurvivors\tt-minigame\tt-minigame
+  _webglPackagePath: D:\Unity\project\MonsterSurvivors_v1.1.0\MonsterSurvivors_v1.1.0\tt-minigame
   _orientation: 0
   _iOSPerformancePlus: 0
   _menuButtonStyle: 0
   _publishType: 0
   publishDesc: 
-  idePath: "E:/douyinDeveloper/@bytedminiprogram-ide/\u6296\u97F3\u5F00\u53D1\u8005\u5DE5\u5177.exe"
+  idePath: "D:/dykfz/@bytedminiprogram-ide/\u6296\u97F3\u5F00\u53D1\u8005\u5DE5\u5177.exe"
   isConvert: 0
   isOldBuildFormat: 0

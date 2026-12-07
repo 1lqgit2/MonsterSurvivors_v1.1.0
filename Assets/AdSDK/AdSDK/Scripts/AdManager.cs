@@ -1,4 +1,5 @@
-using System;
+﻿using System;
+using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
 #if UNITY_WEBGL && !UNITY_EDITOR
@@ -56,6 +57,16 @@ public class AdManager : MonoBehaviour
     private IAdPlatform platFormIns = null;
     private float lastAdClickTime;
 
+    // 本次运行固定的广告位 ID。
+    // TTSDK 的激励视频「只支持一个实例，申请多个广告位无效」，而原来每次点广告都随机取一个 ID，
+    // 导致 Show 里判定「广告位变了」→ 销毁重建 → 立刻 Show 一个还没加载完的实例 → NRE。
+    // 插屏那边更明显：每次 Show 都重建，于是永远停在「开始加载，本次不展示」。
+    private string currentVideoAdId;
+    private string currentScreenAdId;
+
+    // 防止 InitSDK 回调和兜底超时同时触发创建
+    private bool creating;
+
      void Awake()
     {
         if (instance != null && instance != this)
@@ -93,8 +104,9 @@ public class AdManager : MonoBehaviour
 
     private void Start()
     {
-        // 抖音小游戏 SDK 初始化（WebGL 真机环境；编辑器下 TTSDK 为 mock，不需要初始化）
-        InitTTSdk();
+        // 广告位在启动时定一次，之后所有请求复用同一个 ID
+        this.currentVideoAdId = this.GetRandVideoAdId();
+        this.currentScreenAdId = this.GetRandScreenAdId();
 
         if (this.AppId == "")
         {
@@ -111,31 +123,75 @@ public class AdManager : MonoBehaviour
             Debug.LogWarning("插屏广告位ID列表为空, 将使用默认广告位");
         }
 
-        switch (adPlatformType)
-        {
-            case AdPlatformType.TickTok:
-                platFormIns = new TikTokPlatform(this.AppId, this.GetRandVideoAdId(), this.GetRandScreenAdId());
+        // TT.InitSDK 是异步的：必须等它回调回来再创建广告实例，
+        // 否则 CreateRewardedVideoAd 的 bridge 回调里访问到未初始化的广告模块会抛 NullReferenceException。
+        this.InitTTSdk(this.CreateAdPlatform);
 
-                break;
-            case AdPlatformType.TopOn:
-                Debug.LogWarning("TopOn广告平台尚未实现");
-                break;
+        // 兜底：个别环境 InitSDK 回调没有回来，3 秒后还没创建就强行创建（否则广告永远不可用）
+        Invoke(nameof(ForceCreateAdPlatform), 3f);
+
+        this.lastAdClickTime = Time.time;
+    }
+
+    /// <summary>
+    /// 创建广告平台实例（SDK 初始化完成之后，或兜底超时后调用一次）
+    /// </summary>
+    private void CreateAdPlatform()
+    {
+        if (this.platFormIns != null || this.creating) return;
+
+        this.creating = true;
+        this.StartCoroutine(this.CreateAdPlatformNextFrame());
+    }
+
+    /// <summary>
+    /// 等一帧再创建。
+    /// 抖音的 bridge 回调是「JS → wasm」同步调用，在 InitSDK 的回调栈里立刻 CreateRewardedVideoAd，
+    /// 会在 JS 侧 createExcitingVideoAd 回调成功之后抛 NullReferenceException（广告实例状态还没就绪）。
+    /// 让回调栈先退出，下一帧再建就正常了。
+    /// </summary>
+    private IEnumerator CreateAdPlatformNextFrame()
+    {
+        yield return null;
+
+        try
+        {
+            switch (adPlatformType)
+            {
+                case AdPlatformType.TickTok:
+                    platFormIns = new TikTokPlatform(this.AppId, this.currentVideoAdId, this.currentScreenAdId);
+                    break;
+                case AdPlatformType.TopOn:
+                    Debug.LogWarning("TopOn广告平台尚未实现");
+                    break;
+            }
         }
-        
-        // 添加广告平台初始化检查
+        catch (Exception e)
+        {
+            Debug.LogError($"[广告] 创建广告平台异常：{e.Message}");
+        }
+
+        this.creating = false;
+
         if (this.platFormIns == null)
         {
             Debug.LogError($"未初始化广告平台：{this.adPlatformType}");
         }
         else
         {
-            Debug.Log($"[广告] 平台已就绪：抖音小游戏，激励视频={this.GetRandVideoAdId()}，插屏={this.GetRandScreenAdId()}");
+            Debug.Log($"[广告] 平台已就绪：抖音小游戏，激励视频={this.currentVideoAdId}，插屏={this.currentScreenAdId}");
         }
-        
-        this.lastAdClickTime = Time.time;
     }
 
-    private void InitTTSdk()
+    private void ForceCreateAdPlatform()
+    {
+        if (this.platFormIns != null) return;
+
+        Debug.LogWarning("[广告] 等待抖音 SDK 初始化回调超时，先创建广告平台（广告可能在首次加载时失败）");
+        this.CreateAdPlatform();
+    }
+
+    private void InitTTSdk(Action onReady)
     {
 #if UNITY_WEBGL && !UNITY_EDITOR
         try
@@ -152,12 +208,18 @@ public class AdManager : MonoBehaviour
                     // 1 = SDK 版本不支持，2 = 引擎版本不支持
                     Debug.LogWarning($"[抖音SDK] 初始化失败，错误码 {code}");
                 }
+
+                // 无论成功与否都继续创建，让广告接口自己去报错，避免整体不可用
+                onReady?.Invoke();
             });
         }
         catch (Exception e)
         {
             Debug.LogWarning($"[抖音SDK] 初始化异常（不影响广告接口调用）：{e.Message}");
+            onReady?.Invoke();
         }
+#else
+        onReady?.Invoke();
 #endif
     }
 
@@ -167,7 +229,7 @@ public class AdManager : MonoBehaviour
     /// </summary>
     public void ShowInterstitialAd()
     {
-        this.platFormIns?.ShowInterstitialAd(this.GetRandScreenAdId());
+        this.platFormIns?.ShowInterstitialAd(this.currentScreenAdId);
     }
 
     /// <summary>
@@ -192,7 +254,7 @@ public class AdManager : MonoBehaviour
 
         try
         {
-            this.platFormIns.ShowInterstitialAd(this.GetRandScreenAdId(), onClose, onFail);
+            this.platFormIns.ShowInterstitialAd(this.currentScreenAdId, onClose, onFail);
         }
         catch (Exception e)
         {
@@ -249,7 +311,7 @@ public class AdManager : MonoBehaviour
         
         try
         {
-            this.platFormIns.ShowRewardedVideoAd(this.GetRandVideoAdId(), onSuccess, onFail);
+            this.platFormIns.ShowRewardedVideoAd(this.currentVideoAdId, onSuccess, onFail);
         }
         catch (Exception e)
         {

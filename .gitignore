@@ -55,3 +55,10 @@ crashlytics-build.properties
 
 # ── 混淆器每次打包都会重写的日志/临时产物 ──
 /Assets/OPS/Obfuscator/Log/
+
+# ── WebGL 构建产物（本地生成） ──
+/webgl/
+
+# ── 本地素材/源码参考目录（工作室自用，不进仓库） ──
+/_AuroraSource/
+/_ValleySource/

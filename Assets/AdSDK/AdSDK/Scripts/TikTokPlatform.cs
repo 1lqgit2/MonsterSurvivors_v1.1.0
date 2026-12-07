@@ -30,6 +30,12 @@ public class TikTokPlatform : IAdPlatform
     private Action<string> onRewardFail;
     private float prevTimeScale = 1f;
 
+    // 实例是否已加载完成；刚创建就 Show 会拿到未就绪的对象（bridge 回调里 NRE）
+    private bool rewardedLoaded = false;
+    // 玩家点了但广告还在加载：等 OnLoad 回来再展示
+    private bool pendingShow = false;
+    private Coroutine pendingTimeout;
+
     // 插屏广告
     private TTInterstitialAd interAdIns;
     private string interAdId = "";
@@ -194,6 +200,13 @@ public class TikTokPlatform : IAdPlatform
     private void CreateInterstitialAd()
     {
         interAdIns = TT.CreateInterstitialAd(new CreateInterstitialAdParam { InterstitialAdId = this.interAdId });
+
+        if (interAdIns == null)
+        {
+            Debug.LogError($"[抖音广告] CreateInterstitialAd 返回 null（广告位 {this.interAdId}），本次插屏不可用");
+            return;
+        }
+
         interAdIns.OnClose += () =>
         {
             Debug.Log("插屏广告关闭");
@@ -258,8 +271,8 @@ public class TikTokPlatform : IAdPlatform
     public override void ShowRewardedVideoAd(string videoAdId, Action onSuccess, Action<string> onFail)
     {
         Debug.Log("播放激励视频广告");
+        // 记住暂停前的倍速；真正暂停放在广告即将展示时，避免加载的几秒里游戏先冻住
         this.prevTimeScale = Time.timeScale > 0f ? Time.timeScale : 1f;
-        Time.timeScale = 0; // 看广告需要暂停游戏
 
         // 广告位发生变化时必须重建实例，否则会继续播旧的广告位
         bool needRecreate = rewardedVideoAd == null || this.videoAdId != videoAdId;
@@ -289,30 +302,123 @@ public class TikTokPlatform : IAdPlatform
             return;
         }
 
+        // 刚重建的实例还没进 OnLoad，直接 Show 会触发 SDK 内部空引用，先等加载完成
+        if (!rewardedLoaded)
+        {
+            this.pendingShow = true;
+            this.StartPendingTimeout();
+            return;
+        }
+
+        this.TryShowRewarded();
+    }
+
+    private void TryShowRewarded()
+    {
+        if (rewardedVideoAd == null)
+        {
+            this.FailRewarded("激励视频实例已失效");
+            return;
+        }
+
         try
         {
+            Time.timeScale = 0; // 看广告需要暂停游戏
             rewardedVideoAd.Show();
         }
         catch (Exception e)
         {
             Debug.LogError($"[抖音广告] 展示激励视频异常：{e.Message}");
-            var fail = onRewardFail;
-            this.RestoreTimeScale();
-            fail?.Invoke("激励视频展示失败");
+            this.FailRewarded("激励视频展示失败");
         }
+    }
+
+    /// <summary>
+    /// 等待广告加载的超时保护：8 秒还没加载完就当失败，避免页面一直停着、timeScale 卡在 0
+    /// </summary>
+    private void StartPendingTimeout()
+    {
+        this.CancelPendingTimeout();
+
+        var host = AdManager.Instance;
+        if (host == null)
+        {
+            // 没有 MonoBehaviour 可用就退化为直接 Show（SDK 自己会走异步加载）
+            this.pendingShow = false;
+            this.TryShowRewarded();
+            return;
+        }
+
+        this.pendingTimeout = host.StartCoroutine(this.PendingTimeoutCoroutine(8f));
+    }
+
+    private IEnumerator PendingTimeoutCoroutine(float seconds)
+    {
+        yield return new WaitForSecondsRealtime(seconds);
+        this.pendingTimeout = null;
+
+        if (!this.pendingShow) yield break;
+
+        this.pendingShow = false;
+        Debug.LogError($"[抖音广告] 激励视频 {seconds:F0} 秒内未加载完成");
+        this.FailRewarded("广告加载超时，请稍后再试");
+    }
+
+    private void CancelPendingTimeout()
+    {
+        if (this.pendingTimeout == null) return;
+
+        var host = AdManager.Instance;
+        if (host != null) host.StopCoroutine(this.pendingTimeout);
+
+        this.pendingTimeout = null;
+    }
+
+    private void FailRewarded(string message)
+    {
+        var fail = this.onRewardFail;
+        this.RestoreTimeScale();
+        fail?.Invoke(message);
     }
 
     private void RestoreTimeScale()
     {
         onRewardSuccess = null;
         onRewardFail = null;
+        pendingShow = false;
+        this.CancelPendingTimeout();
         Time.timeScale = prevTimeScale <= 0f ? 1f : prevTimeScale;
     }
 
     private void CreateRewardedVideoAd()
     {
-        rewardedVideoAd = TT.CreateRewardedVideoAd(new CreateRewardedVideoAdParam() { AdUnitId = videoAdId });
-        rewardedVideoAd.OnClose += (ended, count) =>
+        var ad = TT.CreateRewardedVideoAd(new CreateRewardedVideoAdParam() { AdUnitId = videoAdId });
+        if (ad == null)
+        {
+            // 广告位无效 / 广告模块还没初始化好时 SDK 会返回 null
+            Debug.LogError($"[抖音广告] CreateRewardedVideoAd 返回 null（广告位 {videoAdId}），本次广告不可用");
+            rewardedVideoAd = null;
+            rewardedLoaded = false;
+            return;
+        }
+
+        rewardedVideoAd = ad;
+        rewardedLoaded = false;
+
+        ad.OnLoad += () =>
+        {
+            rewardedLoaded = true;
+            Debug.Log("激励视频加载完成");
+
+            if (this.pendingShow)
+            {
+                this.pendingShow = false;
+                this.CancelPendingTimeout();
+                this.TryShowRewarded();
+            }
+        };
+
+        ad.OnClose += (ended, count) =>
         {
             
             Debug.Log($"是否看完广告:{ended} 次数:{count}");
@@ -335,7 +441,7 @@ public class TikTokPlatform : IAdPlatform
             try { this.CreateRewardedVideoAd(); }
             catch (Exception e) { Debug.LogWarning($"[抖音广告] 预创建激励视频失败：{e.Message}"); }
         };
-        rewardedVideoAd.OnError += (errorCode, errorMessage) =>
+        ad.OnError += (errorCode, errorMessage) =>
         {
             this.DelRewardedVideoAd();
             var fail = onRewardFail;
@@ -350,6 +456,7 @@ public class TikTokPlatform : IAdPlatform
     {
         rewardedVideoAd?.Destroy();
         rewardedVideoAd = null;
+        rewardedLoaded = false;
     }
 
     #endregion
